@@ -103,11 +103,12 @@ function restore() {
   $("program").value = s.program === "" ? "" : (prog ? prog.id : "");
   programChanged();
   const kenlmReady = init.kenlm.available && init.kenlm.downloaded.length > 0;
-  sFast.set((s.llm === "off" ? "uniform" : s.fastBackend) || (kenlmReady ? "kenlm" : "ngram"));
+  const bundledKenlm = kenlmReady && new URLSearchParams(location.search).get("fast") === "kenlm";
+  sFast.set(bundledKenlm ? "kenlm" : (s.llm === "off" ? "uniform" : s.fastBackend) || (kenlmReady ? "kenlm" : "ngram"));
   if (s.ngramFile && init.fast_models.some((m) => m.file === s.ngramFile)) $("ngram-file").value = s.ngramFile;
   $("hf-model").value = s.hfModel || "";
-  $("kenlm-id").value = s.kenlmId || init.kenlm.default;
-  $("kenlm-download").checked = !!s.kenlmDownload;
+  $("kenlm-id").value = bundledKenlm ? init.kenlm.default : s.kenlmId || init.kenlm.default;
+  $("kenlm-download").checked = !bundledKenlm && !!s.kenlmDownload;
   $("hf-download").checked = !!s.hfDownload;
   $("hf-device").value = s.hfDevice || "cpu";
   sCtx.set(s.context || "primary");

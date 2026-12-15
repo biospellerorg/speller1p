@@ -112,8 +112,10 @@ def main() -> int:
                                    "--port", str(PORT)], cwd=SPELLER, stdout=speller_log, stderr=subprocess.STDOUT)
         stack.callback(stop, server)
         wait_for_server(server, participant)
-        print(f"BioSpeller is ready: {URL}\nKeep this window open. Press Ctrl+C to stop both programs.")
-        webbrowser.open(URL)
+        manifest = (SPELLER / "models" / "kenlm" / "jonatasgrosman__wav2vec2-large-xlsr-53-russian" / "files.json")
+        operator_url = URL + "?fast=kenlm" if manifest.is_file() else URL
+        print(f"BioSpeller is ready: {operator_url}\nKeep this window open. Press Ctrl+C to stop both programs.")
+        webbrowser.open(operator_url)
         return server.wait()
 
 

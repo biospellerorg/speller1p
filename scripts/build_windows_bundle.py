@@ -12,6 +12,8 @@ import tomllib
 from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from windows_bundle.kenlm_assets import CACHE_NAME, DEFAULT_CACHE, FILES, prepare_kenlm
+
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORT = ROOT / "scripts" / "windows_bundle"
 PYTHON_VERSION = "3.12.10"
@@ -58,7 +60,14 @@ def copy_p300(archive_path: Path, destination: Path) -> list[str]:
         ))
 
 
-def build_bundle(p300_archive: Path, windows_python: Path | None, output: Path) -> None:
+def build_bundle(p300_archive: Path, windows_python: Path | None, output: Path, *,
+                 kenlm_wheel: Path | None = None, kenlm_cache: Path = DEFAULT_CACHE) -> None:
+    if kenlm_wheel is not None:
+        if not kenlm_wheel.is_file() or not (
+            kenlm_wheel.name.startswith("kenlm-") and kenlm_wheel.name.endswith("-cp312-cp312-win_amd64.whl")
+        ):
+            raise ValueError("Expected a KenLM wheel for CPython 3.12 and Windows x64")
+        prepare_kenlm(kenlm_cache)
     with tempfile.TemporaryDirectory(prefix="biospeller-windows-") as temp:
         stage = Path(temp) / "BioSpeller-Windows"
         stage.mkdir()
@@ -68,6 +77,13 @@ def build_bundle(p300_archive: Path, windows_python: Path | None, output: Path) 
             archive.extractall(speller)
         requirements = copy_p300(p300_archive, stage / "p300_app")
         requirements.extend(tomllib.loads((speller / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"])
+        if kenlm_wheel is not None:
+            requirements.append(kenlm_wheel.resolve().as_uri())
+            cache = speller / "models" / "kenlm" / CACHE_NAME
+            cache.mkdir(parents=True, exist_ok=True)
+            for name in (*FILES, "files.json"):
+                shutil.copy2(kenlm_cache / name, cache / name)
+            shutil.copyfile(SUPPORT / "APACHE-2.0.txt", cache / "LICENSE.txt")
 
         if windows_python is None:
             with urlopen(PYTHON_URL, timeout=60) as response:
@@ -115,10 +131,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--p300-zip", type=Path, required=True, help="Path to p300_app-dev_cpu_sync.zip")
     parser.add_argument("--python-zip", type=Path, help="Optional local copy of the official embeddable Python ZIP")
-    parser.add_argument("--output", type=Path, default=ROOT / "dist" / "BioSpeller-Windows.zip")
+    parser.add_argument("--kenlm-wheel", type=Path, help="Include this Windows x64 CPython 3.12 KenLM wheel and the Russian model")
+    parser.add_argument("--kenlm-cache", type=Path, default=DEFAULT_CACHE, help="Directory containing the cached KenLM model files")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    build_bundle(args.p300_zip, args.python_zip, args.output)
-    print(args.output.resolve())
+    default_name = "BioSpeller-Windows-KenLM.zip" if args.kenlm_wheel else "BioSpeller-Windows.zip"
+    output = args.output or ROOT / "dist" / default_name
+    build_bundle(args.p300_zip, args.python_zip, output, kenlm_wheel=args.kenlm_wheel, kenlm_cache=args.kenlm_cache)
+    print(output.resolve())
 
 
 if __name__ == "__main__":
