@@ -67,6 +67,10 @@ def build_bundle(p300_archive: Path, windows_python: Path | None, output: Path) 
         with ZipFile(io.BytesIO(source)) as archive:
             archive.extractall(speller)
         requirements = copy_p300(p300_archive, stage / "p300_app")
+        # Patch only the temporary physiology application from this same commit.
+        import runpy
+        installer = runpy.run_path(str(speller / "scripts" / "p300_install.py"))
+        installer["install"](speller / "scripts", stage / "p300_app")
         requirements.extend(tomllib.loads((speller / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"])
 
         if windows_python is None:
