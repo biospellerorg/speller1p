@@ -24,6 +24,7 @@ from eeg_speller.epoch.plugins import list_plugins
 from eeg_speller.external.controller import ExternalSession, default_model_factory
 from eeg_speller.external.launcher import StimulusProcess, build_args, stimulus_programs
 from eeg_speller.llm.backends import chat_api
+from eeg_speller.llm.backends import bundled_qwen
 from eeg_speller.llm.backends import kenlm_words
 from eeg_speller.llm.backends.char_ngram import available_models
 from eeg_speller.external.tasks import check_identifier, read_task_list, resolve_task
@@ -112,6 +113,8 @@ def build_session_config(body: dict) -> tuple[Config, dict]:
     params = {k: _num(v, -1e9, 1e9, k) for k, v in (inf.get("params") or {}).items()
               if k in plugins[plugin]["params"]}
     patch["fusion"] = {"plugin": plugin, "params": params}
+    if plugin == "beam_search":
+        patch["fast_llm"]["context_source"] = "primary"
     passport["inference"] = plugin
 
     stop = body.get("stop") or {}
@@ -125,15 +128,26 @@ def build_session_config(body: dict) -> tuple[Config, dict]:
         patch["stimulus"] = {"pause_ms": _num(body["pause_ms"], 500, 5000, "pause", integer=True) // 10 * 10}
 
     slow = body.get("slow") or {}
-    sb = slow.get("backend", "dictionary")
+    sb = slow.get("backend", "bundled_qwen" if bundled_qwen.available() else "dictionary")
     s_patch = {"every_n_words": _num(slow.get("every_n_words", 1), 1, 20, "every N words", integer=True),
                "window_words": _num(slow.get("window_words", 3), 1, 20, "window", integer=True),
                "include_alternatives": bool(slow.get("include_alternatives", True)),
                "alternatives_k": _num(slow.get("alternatives_k", 4), 1, 10, "alternatives K", integer=True)}
     allow_remote = False
+    if "every_k_symbols" in slow or "every_n_words" not in slow:
+        interval = _num(slow.get("every_k_symbols", 21), 1, 500, "every K symbols")
+        if not interval.is_integer():
+            raise ValueError("Интервал в символах должен быть целым числом")
+        s_patch.update(trigger="every_k_symbols", every_k_symbols=int(interval))
     if sb == "off":
         s_patch["backend"] = "off"
         passport["slow"] = "выкл."
+    elif sb == "bundled_qwen":
+        if not bundled_qwen.available():
+            raise ValueError("В этой сборке отсутствует локальная Qwen")
+        s_patch.update(backend=sb, provider="local", model_id=bundled_qwen.MODEL_ID, include_alternatives=True,
+                       prompt_text=chat_api.read_prompt(), timeout_s=35)
+        passport["slow"] = "Qwen 1.5B · локально"
     elif sb == "dictionary":
         s_patch.update(backend="dictionary", model_id="dictionary-letters-1", include_alternatives=True)
         passport["slow"] = "словарь по вариантам букв"
@@ -251,6 +265,7 @@ class Manager:
 def init_payload() -> dict:
     base = load_config(BASE_PROFILE)
     return {"tasks": read_task_list(), "programs": stimulus_programs(),
+            "bundled_qwen": bundled_qwen.available(),
             "fast_models": available_models(), "inference": list_plugins(),
             "kenlm": {"available": kenlm_words.kenlm_available(), "default": kenlm_words.DEFAULT_REPO,
                       "downloaded": kenlm_words.downloaded_models()},
@@ -260,7 +275,7 @@ def init_payload() -> dict:
             "defaults": {"stop_confidence": base.external["stop_confidence"],
                          "min_updates": base.external["min_updates_before_stop"],
                          "pause_ms": base.stimulus["pause_ms"],
-                         "every_n_words": base.slow_llm["every_n_words"],
+                         "every_k_symbols": 21,
                          "window_words": base.slow_llm["window_words"],
                          "alternatives_k": base.slow_llm["alternatives_k"]}}
 

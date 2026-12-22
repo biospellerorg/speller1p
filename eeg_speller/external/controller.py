@@ -381,7 +381,7 @@ class ExternalSession:
             prior = SymbolDistribution(self.rep, log_probs(np.ones(len(self.rep.symbols))), "uniform",
                                        len(self.primary.value))
         else:
-            context = (self.primary.value if self.cfg.fast_llm.get("backend") in ("uniform", "frequency")
+            context = (self.primary.value if self.fusion.beam is not None or self.cfg.fast_llm.get("backend") in ("uniform", "frequency")
                        or self.cfg.fast_llm["context_source"] == "primary"
                        else self.secondary.value)
             prior = self.fast.predict(context, self.rep)
@@ -542,7 +542,7 @@ class ExternalSession:
             return False
         # IMPROV[Q-45]
         start = time.perf_counter_ns()
-        post = self.fusion.combine(cur["prior"], obs)
+        post = self.fusion.combine(cur["prior"], obs, model=self.fast, text=self.primary.value)
         fusion_ms = (time.perf_counter_ns() - start) / 1e6
         tl = cur["timeline"]
         if tl["first_likelihood_recv_lsl"] is None:
@@ -618,6 +618,13 @@ class ExternalSession:
         self._bump()
 
     def _apply_symbol(self, symbol: str, post) -> None:
+        if self.fusion.beam is not None:
+            previous = self.primary.value
+            revised = self.fusion.beam.commit(previous, symbol)
+            if revised != previous:
+                common = next(i for i, pair in enumerate(zip(previous, revised)) if pair[0] != pair[1])
+                self.secondary.synchronize(previous[:common])
+                self.primary.value = revised
         if symbol == BACKSPACE:
             if self.primary.value:
                 self.primary.value = self.primary.value[:-1]

@@ -22,7 +22,7 @@ from eeg_speller.llm.word_candidates import candidates, format_candidates
 
 PROJECT = Path(__file__).resolve().parents[3]
 PROMPTS = PROJECT / "prompts"
-DEFAULT_PROMPT = PROMPTS / "correction_v3.txt"
+DEFAULT_PROMPT = PROMPTS / "correction_v4.txt"
 USER_PROMPT = PROMPTS / "user" / "correction.txt"
 KEYS_FILE = Path(os.environ.get("EEG_SPELLER_HOME", Path.home() / ".eeg_speller")) / "keys.json"
 SPLIT = "---- сообщение ----"

@@ -21,17 +21,31 @@ class CorrectionScheduler:
         self.cfg = cfg
         self.next_id = 0
         self.last_count = 0
+        self.last_length = 0
 
     def on_primary_update(self, primary: str):
         # ASSUMPTION[MA-19]
         trigger = self.cfg["trigger"]
+        if trigger == "every_k_symbols":
+            interval = int(self.cfg.get("every_k_symbols", 21))
+            previous, self.last_length = self.last_length, len(primary)
+            if len(primary) <= previous or len(primary) % interval:
+                return None
+            # A symbol deadline can fall in the middle of a word. Leave the live
+            # suffix intact so that later letters cannot invalidate a correction.
+            complete = list(re.finditer(r"[а-я]+(?=[^а-я])", primary))
+            if not complete:
+                return None
+            start = max(0, len(complete) - int(self.cfg["window_words"]))
+            request = CorrectionRequest(self.next_id, trigger, [m.group() for m in complete[start:]],
+                                        start, primary[:complete[start].start()])
+            self.next_id += 1
+            return request
         if trigger == "manual" or not primary:
             return None
         if trigger == "word_end" and primary[-1] not in " .,":
             return None
         if trigger == "sentence_end" and primary[-1] != ".":
-            return None
-        if trigger == "every_k_symbols" and len(primary) % int(self.cfg.get("every_k_symbols", 10)):
             return None
         matches = list(re.finditer(r"[а-я]+", primary))
         count = len(matches)
@@ -113,6 +127,9 @@ def align_correction(words_in, words_out):
 
 def create_slow(cfg, allow_remote: bool, corpus):
     backend = cfg["backend"]
+    if backend == "bundled_qwen":
+        from eeg_speller.llm.backends.bundled_qwen import BundledQwen
+        return BundledQwen(cfg)
     if backend == "mock_dictionary":
         return MockCorrection(cfg, corpus)
     if backend == "dictionary":

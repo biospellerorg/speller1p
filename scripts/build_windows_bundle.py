@@ -10,7 +10,7 @@ import sys
 import tempfile
 import tomllib
 from urllib.request import urlopen
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORT = ROOT / "scripts" / "windows_bundle"
@@ -58,7 +58,8 @@ def copy_p300(archive_path: Path, destination: Path) -> list[str]:
         ))
 
 
-def build_bundle(p300_archive: Path, windows_python: Path | None, output: Path) -> None:
+def build_bundle(p300_archive: Path, windows_python: Path | None, output: Path,
+                 qwen_dir: Path | None = None) -> None:
     with tempfile.TemporaryDirectory(prefix="biospeller-windows-") as temp:
         stage = Path(temp) / "BioSpeller-Windows"
         stage.mkdir()
@@ -66,6 +67,12 @@ def build_bundle(p300_archive: Path, windows_python: Path | None, output: Path) 
         source = subprocess.check_output(["git", "archive", "--format=zip", "HEAD"], cwd=ROOT)
         with ZipFile(io.BytesIO(source)) as archive:
             archive.extractall(speller)
+        if qwen_dir is not None:
+            for filename in ("llama-completion.exe", "qwen.gguf", "llama.dll", "ggml.dll"):
+                if not (qwen_dir / filename).is_file():
+                    raise ValueError(f"Missing offline Qwen component: {filename}")
+            shutil.copytree(qwen_dir, speller / "models" / "qwen", dirs_exist_ok=True)
+            shutil.copy2(ROOT / "models/ngram/lingua_ru4.npz", speller / "models/ngram")
         requirements = copy_p300(p300_archive, stage / "p300_app")
         # Patch only the temporary physiology application from this same commit.
         import runpy
@@ -102,7 +109,7 @@ def build_bundle(p300_archive: Path, windows_python: Path | None, output: Path) 
         for name in ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_codecvt_ids.dll",
                      "concrt140.dll", "vcomp140.dll"):
             shutil.copy2(qt / name, runtime / name)
-        for name in ("start.bat", "launch.py", "README.txt"):
+        for name in ("start.bat", "demo.bat", "launch.py", "README.txt"):
             shutil.copyfile(SUPPORT / name, stage / name)
 
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -111,7 +118,8 @@ def build_bundle(p300_archive: Path, windows_python: Path | None, output: Path) 
             with ZipFile(pending, "w", ZIP_DEFLATED, compresslevel=3) as archive:
                 for path in sorted(stage.rglob("*")):
                     if path.is_file():
-                        archive.write(path, path.relative_to(stage.parent))
+                        method = ZIP_STORED if path.suffix == ".gguf" else ZIP_DEFLATED
+                        archive.write(path, path.relative_to(stage.parent), compress_type=method)
             pending.replace(output)
 
 
@@ -119,9 +127,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--p300-zip", type=Path, required=True, help="Path to p300_app-dev_cpu_sync.zip")
     parser.add_argument("--python-zip", type=Path, help="Optional local copy of the official embeddable Python ZIP")
+    parser.add_argument("--qwen-dir", type=Path, help="Offline Qwen folder with GGUF, llama.cpp and licenses")
     parser.add_argument("--output", type=Path, default=ROOT / "dist" / "BioSpeller-Windows.zip")
     args = parser.parse_args()
-    build_bundle(args.p300_zip, args.python_zip, args.output)
+    build_bundle(args.p300_zip, args.python_zip, args.output, args.qwen_dir)
     print(args.output.resolve())
 
 

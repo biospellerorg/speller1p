@@ -72,6 +72,7 @@ class FakeLink:
         self.calls.append(("flash", epoch, symbols, timestamp))
 
     def send_likelihood(self, values, final=False, epoch=None, usable=True, info=None):
+        self.info = info
         self.calls.append(("likelihood", epoch, values, usable))
 
     def done(self, epoch=None):
@@ -105,6 +106,16 @@ def test_letter_becomes_epoch_with_flip_timestamps_and_decoder_evidence():
     likelihood = [c for c in link.calls if c[0] == "likelihood"]
     assert len(likelihood) == 1 and likelihood[0][3] is True and likelihood[0][2]["А"] == 8
     assert link.calls[-1] == ("done", 1)
+
+
+def test_repetition_votes_reach_operator():
+    link, translator = make()
+    events = letter_events(0, "А", 100.)
+    # Row 0 wins both times, column 1 then column 0. Standalone is omitted.
+    events[-1][1]["flash_scores"] = [2, 0, 0, 2, 0, 2, 0, 1, 0, 0]
+    for kind, payload in events:
+        translator.on_event(kind, payload)
+    assert link.info["agreement"] == .5
 
 
 def test_events_before_the_module_started_are_ignored():
@@ -178,13 +189,20 @@ def test_unchanged_p300_app_types_through_the_real_speller(tmp_path, monkeypatch
     cfg = load_config(ROOT / "configs" / "ext_default.yaml")
     cfg = cfg.model_copy(update={"stimulus": {**cfg.stimulus, "pause_ms": 200}})
     session = ExternalSession(cfg, "да", tmp_path / "runs").start()
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "stimulus_kit"), str(MODULE)])}
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8",
+           "PYTHONPATH": os.pathsep.join([str(ROOT / "stimulus_kit"), str(MODULE)])}
     proc = subprocess.Popen([sys.executable, "-u", str(MODULE / "main.py"), "--settings", str(settings)],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", env=env)
     written = []
 
     def p300_app():                     # writes its log exactly as the unchanged program would
-        time.sleep(3)
+        # The bridge skips pre-existing logs. Wait for its keyboard handshake
+        # even when importing LSL on a loaded Windows host takes several seconds.
+        deadline = time.monotonic() + 30
+        while session.phase != "presenting" and time.monotonic() < deadline:
+            if proc.poll() is not None:
+                return
+            time.sleep(.05)
         folder = app / "data" / "session_2026-11-09_19-40-00_000001"
         folder.mkdir(parents=True)
         (folder / "config_snapshot.json").write_text(json.dumps(CONFIG, ensure_ascii=False), encoding="utf-8")

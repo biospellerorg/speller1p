@@ -87,7 +87,58 @@ def test_inference_plugins_listed_and_fallback_on_error(monkeypatch):
     assert post.fusion.endswith(":fallback") and f.last_error
 
 
+def test_operator_modes_and_beam_preview():
+    plugins = {p["id"]: p for p in init_payload()["inference"]}
+    assert plugins["beam_search"]["params"]["width"]["default"] == 10
+    with pytest.raises(ValueError):
+        PluginFusion({"plugin": "beam_search", "params": {"width": 1.5}}, "on")
+    rep = Repertoire(("а", "б", "в", " "), (2, 2))
+
+    class Model:
+        def predict(self, text, repertoire):
+            weights = [1, 1, 1, 1] if not text else [1, 1, 100 if text == "б" else .01, 1]
+            return SymbolDistribution(repertoire, log_probs(weights), "test", len(text))
+
+    model = Model()
+    first = PhysiologyObservation(0, log_probs([5, 4, 1, 1]), "likelihood")
+    second = PhysiologyObservation(1, log_probs([1, 1, 100, 1]), "likelihood")
+    beam = PluginFusion({"plugin": "beam_search", "params": {"width": 2}}, "on")
+    for _ in range(2):
+        post = beam.combine(model.predict("", rep), first, text="", model=model)
+        assert post.log_p.argmax() == 0 and not beam.beam.paths
+    assert beam.beam.commit("", "а") == ""
+    assert len(beam.beam.paths) == 2
+    post = beam.combine(model.predict("а", rep), second, text="а", model=model)
+    assert post.log_p.argmax() == 2
+    assert beam.beam.commit("а", "в") == "б"
+    assert beam.beam.commit("бв", "⌫") == "бв" and not beam.beam.paths
+
+    top = PluginFusion({"plugin": "top_k", "params": {"k": 2}}, "on")
+    assert top.combine(model.predict("б", rep), first).log_p.argmax() == 0
+    adaptive = PluginFusion({"plugin": "adaptive_bayes"}, "on")
+    for confidence, expected in ((.1, .8), (.95, .01)):
+        obs = PhysiologyObservation(0, first.log_p, "likelihood",
+                                    module_metrics={"info": {"agreement": confidence}})
+        result = adaptive.combine(model.predict("б", rep), obs)
+        assert result.params["effective_alpha"] == pytest.approx(expected)
+
+
 # ------------------------------------------------------------------ slow LLM
+def test_symbol_interval_excludes_unfinished_word_and_repeated_updates():
+    scheduler = CorrectionScheduler({"trigger": "every_k_symbols", "every_k_symbols": 5,
+                                     "window_words": 3, "min_context_words": 1})
+    assert scheduler.on_primary_update("дом ") is None
+    request = scheduler.on_primary_update("дом а")
+    assert request.words == ["дом"]
+    assert scheduler.on_primary_update("дом а") is None
+    assert scheduler.on_primary_update("дом азбука") is not None
+    assert scheduler.on_primary_update("дом а") is None
+    cfg, _ = build_session_config({"slow": {"backend": "off"}})
+    assert cfg.slow_llm["every_k_symbols"] == 21
+    with pytest.raises(ValueError):
+        build_session_config({"slow": {"every_k_symbols": 1.5}})
+
+
 def test_scheduler_every_n_words():
     s = CorrectionScheduler({"trigger": "word_end", "every_n_words": 2, "window_words": 3, "min_context_words": 0})
     fired = [s.on_primary_update(t) is not None for t in ("раз ", "раз два ", "раз два три ", "раз два три четыре ")]

@@ -67,7 +67,11 @@ async function boot() {
   $("stop-off").onchange = () => { $("stop-conf").disabled = $("stop-min").disabled = $("stop-off").checked; };
 
   // slow LLM
-  sSlow = seg("slow-backend", (v) => $("slow-api").classList.toggle("hidden", v !== "chat_api"));
+  sSlow = seg("slow-backend", (v) => {
+    $("slow-api").classList.toggle("hidden", v !== "chat_api");
+    $("alts").disabled = v === "bundled_qwen";
+    if ($("alts").disabled) $("alts").checked = true;
+  });
   for (const p of init.providers) $("provider").add(new Option(p.label, p.id));
   $("provider").onchange = () => providerChanged(true);
   $("key-save").onclick = saveKey;
@@ -104,27 +108,32 @@ function restore() {
   programChanged();
   const kenlmReady = init.kenlm.available && init.kenlm.downloaded.length > 0;
   sFast.set((s.llm === "off" ? "uniform" : s.fastBackend) || (kenlmReady ? "kenlm" : "ngram"));
-  if (s.ngramFile && init.fast_models.some((m) => m.file === s.ngramFile)) $("ngram-file").value = s.ngramFile;
+  const preferredModel = s.ngramFile || (init.bundled_qwen ? "lingua_ru4.npz" : "ru_char4.npz");
+  if (init.fast_models.some((m) => m.file === preferredModel)) $("ngram-file").value = preferredModel;
   $("hf-model").value = s.hfModel || "";
   $("kenlm-id").value = s.kenlmId || init.kenlm.default;
   $("kenlm-download").checked = !!s.kenlmDownload;
   $("hf-download").checked = !!s.hfDownload;
   $("hf-device").value = s.hfDevice || "cpu";
   sCtx.set(s.context || "primary");
-  $("inf-plugin").value = s.plugin && init.inference.some((p) => p.id === s.plugin) ? s.plugin : "log_pool";
+  const defaultInference = init.bundled_qwen ? "beam_search" : "log_pool";
+  $("inf-plugin").value = s.plugin && init.inference.some((p) => p.id === s.plugin) ? s.plugin : defaultInference;
   inferenceChanged(false);
   $("stop-conf").value = s.stopConf ?? d.stop_confidence ?? 0.99;
   $("stop-min").value = s.stopMin ?? d.min_updates;
   $("pause-ms").value = s.pauseMs ?? d.pause_ms;
   $("stop-off").checked = !!s.stopOff;
   $("stop-off").onchange();
-  sSlow.set(!s.slowBackend || s.slowBackend === "mock_dictionary" ? "dictionary" : s.slowBackend);
+  $("bundled-qwen").hidden = !init.bundled_qwen;
+  const defaultSlow = init.bundled_qwen ? "bundled_qwen" : "dictionary";
+  const savedSlow = s.slowBackend === "bundled_qwen" && !init.bundled_qwen ? null : s.slowBackend;
+  sSlow.set(!savedSlow || savedSlow === "mock_dictionary" ? defaultSlow : savedSlow);
   $("provider").value = s.provider || "ollama";
   $("base-url").value = s.baseUrl || "";
   providerChanged(false);
-  $("every-n").value = s.everyN ?? d.every_n_words;
+  $("every-k").value = s.everyK ?? d.every_k_symbols;
   $("window-w").value = s.windowW ?? d.window_words;
-  $("alts").checked = s.alts ?? true;
+  $("alts").checked = $("alts").disabled || (s.alts ?? true);
   $("alts-k").value = s.altsK ?? d.alternatives_k;
   txt($("prompt-edited"), init.prompt.edited ? "(изменён)" : "(стандартный)");
 }
@@ -139,7 +148,7 @@ function collectSaved() {
     plugin: $("inf-plugin").value, stopConf: +$("stop-conf").value, stopMin: +$("stop-min").value,
     pauseMs: +$("pause-ms").value, stopOff: $("stop-off").checked, slowBackend: sSlow.get(),
     provider: $("provider").value, baseUrl: $("base-url").value.trim(), slowModel: $("slow-model").value.trim(),
-    everyN: +$("every-n").value, windowW: +$("window-w").value,
+    everyK: +$("every-k").value, windowW: +$("window-w").value,
     alts: $("alts").checked, altsK: +$("alts-k").value,
   };
   saved.pluginParams = { ...(saved.pluginParams || {}), [$("inf-plugin").value]: pluginParamValues() };
@@ -156,6 +165,13 @@ function programChanged() {
 /* inference plugin params */
 function inferenceChanged(fromUser) {
   const p = init.inference.find((x) => x.id === $("inf-plugin").value);
+  const hints = {
+    adaptive_bayes: "При согласии 10%, 30%, 50%, 70%, 85%, 95% повторов вес БЯМ равен 0,8 / 0,6 / 0,35 / 0,15 / 0,05 / 0,01. Между точками вес меняется плавно. Без оценок повторов используется максимум нормированного сигнала.",
+    top_k: "БЯМ выбирает только из K лучших символов. Мост P300 передаёт три ранга, остальные символы имеют одинаковый вес.",
+    beam_search: "Последние четыре позиции слова могут измениться до разделителя. Отрыв по ЭЭГ вычисляется из оценок вспышек SVM. Если их нет, используются веса декодера."
+  };
+  txt($("inf-hint"), hints[p?.id] || "");
+  $("inf-hint").hidden = !hints[p?.id];
   txt($("inf-error"), p ? (p.error || "") : "");
   const box = $("inf-params");
   box.textContent = "";
@@ -265,7 +281,7 @@ async function start() {
       pause_ms: +$("pause-ms").value,
       slow: { backend: sSlow.get(), provider: $("provider").value, base_url: $("base-url").value.trim(),
         model_id: $("slow-model").value.trim(),
-        every_n_words: +$("every-n").value, window_words: +$("window-w").value,
+        every_k_symbols: +$("every-k").value, window_words: +$("window-w").value,
         include_alternatives: $("alts").checked, alternatives_k: +$("alts-k").value },
     };
   } catch (e) { txt($("start-error"), e.message); return; }

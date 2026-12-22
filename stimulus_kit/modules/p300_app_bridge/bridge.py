@@ -18,6 +18,8 @@ computer (same file system, same LSL clock).
 from __future__ import annotations
 
 import json
+import math
+import statistics
 import time
 from pathlib import Path
 
@@ -54,6 +56,41 @@ def keyboard_from_config(config: dict) -> tuple[list[str], tuple[int, int], dict
 def item_symbol(item: dict, by_label: dict[str, str]) -> str | None:
     value = str(item.get("value", item.get("label", "")))
     return by_label.get(value) or by_label.get(str(item.get("label", "")))
+
+
+def repetition_evidence(groups, scores, winner):
+    """Return vote agreement and cell margins in units of within-cell noise."""
+    if not groups or not scores or len(groups) != len(scores):
+        return None, None
+    trials = {}
+    counts = {}
+    for key, score in zip(sorted(groups), scores):
+        sequence = key[0]
+        if not isinstance(score, (int, float)) or not math.isfinite(score):
+            return None, None
+        totals = trials.setdefault(sequence, {})
+        seen = counts.setdefault(sequence, {})
+        for symbol in groups[key]:
+            totals[symbol] = totals.get(symbol, 0.) + score
+            seen[symbol] = seen.get(symbol, 0) + 1
+    votes = 0.
+    for sequence, totals in trials.items():
+        if (winner not in totals or set(counts[sequence].values()) != {2}
+                or totals.keys() != next(iter(trials.values())).keys()):
+            return None, None
+        best = max(totals.values())
+        if totals[winner] == best:
+            votes += 1 / list(totals.values()).count(best)
+    agreement = votes / len(trials)
+    if len(trials) < 2:
+        return agreement, None
+    by_symbol = {s: [trial[s] for trial in trials.values()] for s in totals}
+    means = {s: statistics.mean(values) for s, values in by_symbol.items()}
+    noise = statistics.mean(statistics.variance(values) for values in by_symbol.values())
+    if noise <= 0 or max(means.values()) - means[winner] > 1e-7:
+        return agreement, None
+    scale = math.sqrt(noise / len(trials))
+    return agreement, {s: max(-40., (m - means[winner]) / scale) for s, m in means.items()}
 
 
 def likelihood_from_top3(top3: list[str], symbols: list[str], by_label: dict[str, str],
@@ -176,7 +213,11 @@ class Translator:
             if self._matches(payload):
                 p = likelihood_from_top3(payload.get("top3") or [payload.get("predicted_label")],
                                          self.symbols, self.by_label, self.weights)
+                agreement, margins = repetition_evidence(self.current["groups"], payload.get("flash_scores"),
+                                                         self.by_label.get(payload.get("predicted_label")))
                 self._finish(p, usable=True, info={"source": "p300_app", "backend": payload.get("backend"),
+                                                   "agreement": agreement,
+                                                   "cell_margins": margins,
                                                    "top3": payload.get("top3"),
                                                    "p300_app_text": payload.get("text")})
         elif kind in ABORT_EVENTS:
@@ -204,7 +245,7 @@ class Translator:
             self.log(f"p300_app letter {index + 1}: the speller has no epoch "
                      f"(paused, ended or waiting > {self.epoch_wait_s:.0f} s); letter skipped")
             return
-        self.current = {"index": index, "epoch": epoch, "flashes": 0, "presented_at": None}
+        self.current = {"index": index, "epoch": epoch, "flashes": 0, "presented_at": None, "groups": {}}
         self.letters += 1
         self.log(f"p300_app letter {index + 1} -> speller epoch {epoch.id}")
 
@@ -214,6 +255,9 @@ class Translator:
         symbols = [s for s in (item_symbol(i, self.by_label) for i in payload.get("items", [])) if s]
         if not symbols:
             return
+        if "sequence_index" in payload and "sequence_position" in payload:
+            key = (int(payload["sequence_index"]), int(payload["sequence_position"]))
+            self.current["groups"][key] = symbols
         self.link.flash(symbols, timestamp=float(payload["lsl_timestamp"]), epoch=self.current["epoch"].id)
         self.current["flashes"] += 1
 

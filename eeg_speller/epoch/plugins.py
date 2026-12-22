@@ -56,6 +56,8 @@ class InferencePlugin:
             value = (values or {}).get(key, spec.get("default") if isinstance(spec, dict) else spec)
             if isinstance(spec, dict):
                 value = float(value)
+                if spec.get("integer") and not value.is_integer():
+                    raise ValueError(f"{self.name}.{key} must be an integer")
                 low, high = spec.get("min"), spec.get("max")
                 if (low is not None and value < low) or (high is not None and value > high):
                     raise ValueError(f"{self.name}.{key} must be in [{low}, {high}]")
@@ -87,6 +89,7 @@ class PluginFusion:
         name = cfg.get("plugin") or {"log_pool": "log_pool", "linear_pool": "linear_pool"}.get(
             cfg.get("strategy", "log_pool"), "log_pool")
         self.plugin = load_plugin(name)
+        self.beam = self.plugin.module.Beam() if name == "beam_search" and llm_mode == "on" else None
         defaults = {k: cfg[k] for k in ("alpha", "beta", "lambda") if k in cfg}
         self.values = self.plugin.resolve({**defaults, **(cfg.get("params") or {})})
         self.last_error: str | None = None
@@ -95,7 +98,7 @@ class PluginFusion:
     def name(self) -> str:
         return self.plugin.name
 
-    def combine(self, prior, obs) -> Posterior:
+    def combine(self, prior, obs, *, model=None, text="") -> Posterior:
         # ASSUMPTION[MA-03]
         if obs.semantics != "likelihood":
             raise ValueError("physiology prior must be removed before fusion")
@@ -105,13 +108,38 @@ class PluginFusion:
             return Posterior(obs.epoch_id, normalize_logits(obs.log_p), "physiology_only", {})
         try:
             # ASSUMPTION[MA-12]
-            out = np.asarray(self.plugin.module.combine(np.array(prior.log_p), np.array(obs.log_p),
-                                                        dict(self.values)), dtype=float)
+            params = dict(self.values)
+            if self.name == "adaptive_bayes":
+                info = (obs.module_metrics or {}).get("info")
+                confidence = info.get("agreement") if isinstance(info, dict) else None
+                if confidence is None:
+                    confidence = float(np.exp(normalize_logits(obs.log_p).max()))
+                if not 0 <= confidence <= 1:
+                    raise ValueError("invalid decoder confidence")
+                params["confidence"] = confidence
+                params["effective_alpha"] = self.plugin.module.weight(confidence) * params["scale"]
+            if self.beam is not None and model is not None:
+                evidence = obs.log_p
+                info = (obs.module_metrics or {}).get("info")
+                margins = info.get("cell_margins") if isinstance(info, dict) else None
+                symbols = prior.repertoire.symbols
+                params["margins_applied"] = False
+                if params["use_margins"] and isinstance(margins, dict) and set(margins) == set(symbols):
+                    vector = np.array([margins[s] for s in symbols], dtype=float)
+                    if np.isfinite(vector).all() and vector.argmax() == obs.log_p.argmax():
+                        evidence = normalize_logits(vector)
+                        params["margins_applied"] = True
+                out = self.beam.preview(text, model, prior, evidence, params)
+            else:
+                out = np.asarray(self.plugin.module.combine(np.array(prior.log_p), np.array(obs.log_p),
+                                                            params), dtype=float)
             if out.shape != obs.log_p.shape or not np.all(np.isfinite(out)):
                 raise ValueError(f"combine returned shape {out.shape} or non-finite values")
             log_p = normalize_logits(out)
         except Exception as exc:
+            if self.beam is not None:
+                self.beam.pending = []
             self.last_error = f"{type(exc).__name__}: {exc}"
             return Posterior(obs.epoch_id, normalize_logits(obs.log_p), f"{self.name}:fallback",
                              {**self.values, "error": self.last_error})
-        return Posterior(obs.epoch_id, log_p, self.name, dict(self.values))
+        return Posterior(obs.epoch_id, log_p, self.name, params)

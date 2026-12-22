@@ -67,6 +67,7 @@
     <section class="block" id="b-inf">
       <h2><span class="num">3</span>статистический вывод</h2>
       <select id="inf-plugin"></select>
+      <p id="inf-hint" class="small" hidden></p>
       <p id="inf-error" class="error small"></p>
       <div id="inf-params" class="settings-grid"></div>
       <div class="settings-grid">
@@ -80,6 +81,7 @@
     <section class="block" id="b-slow">
       <h2><span class="num">4</span>медленная БЯМ</h2>
       <div class="seg" id="slow-backend" data-value="dictionary">
+        <button data-v="bundled_qwen" id="bundled-qwen" hidden>Qwen 1.5B · локально</button>
         <button data-v="off">выкл.</button><button data-v="dictionary">словарь</button><button data-v="chat_api">БЯМ по API</button>
       </div>
       <div id="slow-api" class="hidden">
@@ -97,11 +99,12 @@
         <p id="models-info" class="muted small"></p>
       </div>
       <div class="settings-grid">
-        <label>исправлять каждые N слов <input id="every-n" type="number" min="1" max="20" value="1"></label>
+        <label>Проверять каждые N символов <input id="every-k" type="number" min="1" max="500" step="1" value="21"></label>
         <label>окно: последние W слов <input id="window-w" type="number" min="1" max="20" value="3"></label>
         <label class="check"><input type="checkbox" id="alts" checked> передавать варианты букв</label>
         <label>вариантов на букву <input id="alts-k" type="number" min="1" max="10" value="4"></label>
       </div>
+      <p class="muted small">Пробелы и знаки входят в интервал. Проверяются завершённые слова.</p>
       <button id="prompt-open" class="link">промпт медленной БЯМ <span id="prompt-edited" class="muted small"></span></button>
     </section>
 
